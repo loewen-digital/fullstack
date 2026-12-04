@@ -7,6 +7,7 @@ export type {
   FeedbackHandler,
   FeedbackHandlerConfig,
   FeedbackKvNamespace,
+  FeedbackReference,
   FeedbackSink,
   GithubIssueSinkConfig,
   KvSinkConfig,
@@ -46,6 +47,9 @@ function clamp(value: unknown, max: number): string | null {
  *
  * Answers: 200 `{ ok: true }`, 400 (no JSON object, no message), 405, 413 (too long), 429 (rate
  * limit, or the limiter failed), 502 (no sink took the message).
+ *
+ * What a sink resolves with stays here: the endpoint is public, so the number of the issue never
+ * goes into the response. An app that wants it wraps its sink and keeps the reference itself.
  */
 export function createFeedbackHandler(config: FeedbackHandlerConfig): FeedbackHandler {
   const maxMessage = config.maxMessageLength ?? 4000

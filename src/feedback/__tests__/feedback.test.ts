@@ -1,7 +1,12 @@
 import { describe, it, expect, vi } from 'vite-plus/test'
 import type { KVNamespace } from '@cloudflare/workers-types'
 import { createFeedbackHandler, defuse, formatIssue, githubIssueSink, kvSink } from '../index.js'
-import type { FeedbackEntry, FeedbackKvNamespace, FeedbackSink } from '../index.js'
+import type {
+  FeedbackEntry,
+  FeedbackKvNamespace,
+  FeedbackReference,
+  FeedbackSink,
+} from '../index.js'
 import type { RateLimiter } from '../../security/index.js'
 
 const ZWSP = '​'
@@ -209,6 +214,33 @@ describe('createFeedbackHandler', () => {
     expect(onError).toHaveBeenCalledTimes(1)
   })
 
+  it('keeps the reference of a sink out of the response', async () => {
+    const reference: FeedbackReference = {
+      number: 1234,
+      url: 'https://github.com/acme/app/issues/1234',
+    }
+    // What an app does to learn the number: a sink around its sink, keeping the reference itself.
+    const kept: Array<{ message: string; reference: FeedbackReference | void }> = []
+    const inner: FeedbackSink = {
+      async deliver() {
+        return reference
+      },
+    }
+    const sink: FeedbackSink = {
+      async deliver(entry) {
+        const filed = await inner.deliver(entry)
+        kept.push({ message: entry.message, reference: filed })
+        return filed
+      },
+    }
+
+    const response = await createFeedbackHandler({ sink })(post({ message: 'Hi' }))
+
+    expect(response.status).toBe(200)
+    expect(await response.text()).toBe('{"ok":true}')
+    expect(kept).toEqual([{ message: 'Hi', reference }])
+  })
+
   it('answers 502 when no sink takes the message', async () => {
     const onError = vi.fn()
 
@@ -303,11 +335,17 @@ describe('formatIssue', () => {
 })
 
 describe('githubIssueSink', () => {
-  function fakeFetch(status = 201) {
+  const created = JSON.stringify({
+    number: 1234,
+    html_url: 'https://github.com/acme/app/issues/1234',
+    title: 'Feedback: The table does not load.',
+  })
+
+  function fakeFetch(status = 201, body = created) {
     const calls: Array<{ url: string; init: RequestInit }> = []
     const send = async (url: string, init: RequestInit) => {
       calls.push({ url, init })
-      return new Response('{}', { status })
+      return new Response(body, { status })
     }
     return { calls, send }
   }
@@ -378,6 +416,40 @@ describe('githubIssueSink', () => {
     expect(calls).toHaveLength(0)
   })
 
+  it('resolves with the number and the address of the issue it filed', async () => {
+    const { send } = fakeFetch()
+    const sink = githubIssueSink({ repo: 'acme/app', token: 't', fetch: send })
+
+    const reference = await sink.deliver(entry)
+
+    expect(reference).toEqual({
+      number: 1234,
+      url: 'https://github.com/acme/app/issues/1234',
+    })
+  })
+
+  it('resolves without a reference when the answer cannot be read', async () => {
+    const unreadable = [
+      '',
+      'not json',
+      '{}',
+      '[]',
+      'null',
+      '{"number":"1234","html_url":"https://github.com/acme/app/issues/1234"}',
+      '{"number":1234}',
+      '{"html_url":"https://github.com/acme/app/issues/1234"}',
+      // Not an address a page may link to, whatever answered.
+      '{"number":1234,"html_url":"javascript:alert(1)"}',
+      '{"number":1234,"html_url":"/acme/app/issues/1234"}',
+    ]
+    for (const body of unreadable) {
+      const { send } = fakeFetch(201, body)
+      const sink = githubIssueSink({ repo: 'acme/app', token: 't', fetch: send })
+
+      await expect(sink.deliver(entry)).resolves.toBeUndefined()
+    }
+  })
+
   it('refuses a repo that is not owner/name', () => {
     expect(() => githubIssueSink({ repo: 'acme/app/../x', token: 't' })).toThrow('owner/name')
     expect(() => githubIssueSink({ repo: 'app', token: 't' })).toThrow('owner/name')
@@ -399,6 +471,14 @@ describe('kvSink', () => {
     expect(puts[0]!.key).toMatch(/^fb:2026-10-02T12:00:00\.000Z:[0-9a-f]{8}$/)
     expect(JSON.parse(puts[0]!.value)).toEqual(entry)
     expect(puts[1]!.key.startsWith('feedback:')).toBe(true)
+  })
+
+  it('resolves without a reference: KV holds nothing to refer to', async () => {
+    const namespace: FeedbackKvNamespace = {
+      async put() {},
+    }
+
+    await expect(kvSink({ namespace }).deliver(entry)).resolves.toBeUndefined()
   })
 
   it('accepts a Workers KV namespace', () => {

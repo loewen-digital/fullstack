@@ -1,4 +1,9 @@
-import type { FeedbackEntry, FeedbackSink, GithubIssueSinkConfig } from './types.js'
+import type {
+  FeedbackEntry,
+  FeedbackReference,
+  FeedbackSink,
+  GithubIssueSinkConfig,
+} from './types.js'
 
 const ZERO_WIDTH_SPACE = '​'
 const TITLE_LENGTH = 70
@@ -74,11 +79,43 @@ export function formatIssue(
   }
 }
 
+/** Only an address a page may link to; the apps store this reference and render it */
+function webUrl(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  try {
+    const url = new URL(value)
+    return url.protocol === 'https:' || url.protocol === 'http:' ? url.href : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * The issue GitHub says it created, from the answer to `POST /repos/{repo}/issues`. An answer
+ * that cannot be read is no reference and no error: the issue is filed either way, and a caller
+ * that only wanted it filed must not see a 201 fail over a body nobody understood.
+ */
+async function referenceOf(response: Response): Promise<FeedbackReference | undefined> {
+  try {
+    const created: unknown = await response.json()
+    if (typeof created !== 'object' || created === null) return undefined
+    const { number, html_url: address } = created as { number?: unknown; html_url?: unknown }
+    if (typeof number !== 'number' || !Number.isInteger(number)) return undefined
+    const url = webUrl(address)
+    return url === undefined ? undefined : { number, url }
+  } catch {
+    return undefined
+  }
+}
+
 /**
  * A sink that files every message as an issue in a GitHub repository.
  *
  * Usage:
  *   const sink = githubIssueSink({ repo: 'acme/app', token: env.FEEDBACK_GITHUB_TOKEN })
+ *
+ * `deliver` resolves with the number and the address of the issue it filed, so an app can keep
+ * that next to the sender's copy of the message.
  *
  * A missing token does not throw here but rejects `deliver`, so a handler with a fallback keeps
  * the message while the secret is not set yet.
@@ -94,7 +131,7 @@ export function githubIssueSink(config: GithubIssueSinkConfig): FeedbackSink {
   const send = config.fetch ?? ((input: string, init: RequestInit) => fetch(input, init))
 
   return {
-    async deliver(entry: FeedbackEntry): Promise<void> {
+    async deliver(entry: FeedbackEntry): Promise<FeedbackReference | undefined> {
       if (!token) throw new Error('githubIssueSink has no token: the feedback issue was not filed.')
 
       const { title, body } = formatIssue(entry, {
@@ -117,6 +154,7 @@ export function githubIssueSink(config: GithubIssueSinkConfig): FeedbackSink {
           `GitHub answered ${response.status} to the feedback issue for ${config.repo}.`,
         )
       }
+      return await referenceOf(response)
     },
   }
 }

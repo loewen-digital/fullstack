@@ -67,6 +67,24 @@ The endpoint is public and takes text from strangers.
 
 Without a token the sink does not throw when it is created: `deliver` rejects, and the handler's fallback takes the message. So the endpoint can ship before the secret is set, and nothing is lost in between.
 
+## Which issue a message became
+
+`deliver` resolves with `{ number, url }` for the issue it filed — `FeedbackReference`, the number and the address GitHub answered with. An app that shows a user the messages they sent keeps that next to its own copy, so the sender later sees that the message arrived. A sink with nothing to refer to resolves with nothing: `kvSink` does, and so does a sink of yours that returns `Promise<void>`. GitHub's answer is read as a courtesy, never as a condition: an answer that cannot be read is no reference and no error, because the issue is filed either way.
+
+The reference does not reach the endpoint's response — the endpoint is public, and the number of an issue in your repository is nobody's business out there. To keep it, put your own sink around the issue sink:
+
+```ts
+const sink: FeedbackSink = {
+  async deliver(entry) {
+    const filed = await issues.deliver(entry)
+    if (filed) await db.insert(feedbackTable).values({ ...entry, issue: filed.number })
+    return filed
+  },
+}
+```
+
+Pass that as `sink`; the handler answers `{ ok: true }` as before, and what the sender gets to see stays your app's decision.
+
 ## Fallback
 
 When `sink` rejects, the handler reports the error (`onError`, default `console.error`) and gives the message to `fallback`. `kvSink({ namespace, prefix? })` stores the entry as JSON under `fb:<receivedAt>:<id>`. KV has no view to read them in; `wrangler kv key list --binding FEEDBACK --prefix fb:` lists them in order of arrival. Nothing forwards them later: that is a script of yours calling `githubIssueSink(...).deliver(entry)` for each.
@@ -85,7 +103,7 @@ const mailSink: FeedbackSink = {
 }
 ```
 
-`entry` is `{ receivedAt, message, contact, meta }`; `formatIssue(entry)` gives the title and Markdown body the issue sink would send.
+`entry` is `{ receivedAt, message, contact, meta }`; `formatIssue(entry)` gives the title and Markdown body the issue sink would send. Resolve with nothing, as above, or with a `FeedbackReference` when your store can name what it wrote; reject when the message was not taken, which is what makes the handler reach for its fallback.
 
 ## CORS
 
