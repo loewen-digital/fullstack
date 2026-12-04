@@ -11,9 +11,23 @@ export interface FeedbackEntry {
   meta: string | null
 }
 
+/** What a sink that filed the message somewhere readable answers with */
+export interface FeedbackReference {
+  /** Number of the issue the message became */
+  number: number
+  /** Address of that issue, to open or to store next to the sender's copy */
+  url: string
+}
+
 /** Where an accepted message goes: a GitHub issue, a KV namespace, your own store */
 export interface FeedbackSink {
-  deliver(entry: FeedbackEntry): Promise<void>
+  /**
+   * Take the message. Resolves with a reference when the sink filed it somewhere that can be
+   * named (`githubIssueSink`), and with nothing when it cannot (`kvSink`, a sink of your own that
+   * returns `Promise<void>`). Rejects when the message was not taken, which is what makes the
+   * handler reach for its fallback.
+   */
+  deliver(entry: FeedbackEntry): Promise<FeedbackReference | void>
 }
 
 export interface FeedbackHandlerConfig {
