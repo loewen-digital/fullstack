@@ -83,7 +83,7 @@ export const onRequest: PagesFunction<Env, string, Data> = async (context) => {
 
 ### 3. Guarding a function
 
-`authSession.userId` is the key to load the user yourself; the adapter has no user store and puts no user object on `data`.
+`authSession.userId` is the key to the user. With a [`loadUser`](/modules/auth#the-current-user) on the auth instance `sessionOf` answers the `user` next to the `session`, read at the same time and in the type `loadUser` has; put it on `data` like the session, and a function that needs the user reads nothing. Without one, load the user yourself:
 
 ```ts
 // functions/api/me.ts

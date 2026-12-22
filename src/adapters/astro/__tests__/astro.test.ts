@@ -399,3 +399,26 @@ describe('auth integration', () => {
     expect('user' in context.locals).toBe(false)
   })
 })
+
+describe('the user of an auth with loadUser', () => {
+  const user = { id: 'u1', name: 'Olga' }
+  const session = { id: 's1', userId: 'u1', token: 'good' } as AuthSession
+  const auth = {
+    loadsUser: true,
+    validateSession: async () => null,
+    touchSession: async (token: string) =>
+      token === 'good'
+        ? { session, user, extended: false }
+        : { session: null, user: null, extended: false },
+  }
+
+  it.each([
+    ['good', session, user],
+    ['stale', null, null],
+    [undefined, null, null],
+  ])('is on locals next to the session: cookie %s', async (cookie, authSession, expected) => {
+    const context = makeContext({ cookies: cookie ? { fs_token: cookie } : {} })
+    await createAstroMiddleware({ auth })(context, makeNext())
+    expect(context.locals).toMatchObject({ authSession, user: expected })
+  })
+})

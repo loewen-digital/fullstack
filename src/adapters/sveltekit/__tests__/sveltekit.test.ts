@@ -515,6 +515,30 @@ describe('auth integration', () => {
   })
 })
 
+describe('the user of an auth with loadUser', () => {
+  const user = { id: 'u1', name: 'Olga' }
+  const session = { id: 's1', userId: 'u1', token: 'good' } as AuthSession
+  const auth = {
+    loadsUser: true,
+    validateSession: async () => null,
+    touchSession: async (token: string) =>
+      token === 'good'
+        ? { session, user, extended: false }
+        : { session: null, user: null, extended: false },
+  }
+
+  it.each([
+    ['good', session, user],
+    ['stale', null, null],
+    [undefined, null, null],
+  ])('is on locals next to the session: cookie %s', async (cookie, authSession, expected) => {
+    const event = makeEvent()
+    if (cookie) event.cookies.set('fs_token', cookie, { path: '/' })
+    await createHandle({ auth })({ event, resolve: makeResolve() })
+    expect(event.locals).toMatchObject({ authSession, user: expected })
+  })
+})
+
 describe('auth cookie of an extended session', () => {
   const NOW = new Date('2026-01-01T00:00:00.000Z')
   const session: AuthSession = {

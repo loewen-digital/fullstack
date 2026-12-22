@@ -135,7 +135,7 @@ export const actions: Actions = {
 
 ## 6. Guard a page
 
-`locals.authSession` is the validated session behind the auth cookie, or `null`. It carries the user id; the user record is one lookup away.
+`locals.authSession` is the validated session behind the auth cookie, or `null`. It carries the user id; the user record is one lookup away. With a [`loadUser`](/modules/auth#the-current-user) on `createAuth` the user is on `locals.user` instead, read together with the session.
 
 ```ts
 // src/routes/dashboard/+page.server.ts

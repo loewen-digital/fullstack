@@ -3,16 +3,17 @@
  * no framework and no runtime types.
  */
 
-import type { AuthInstance, AuthSession } from '../../auth/index.js'
+import type { AuthSession } from '../../auth/index.js'
 import type { BillingEntitlements } from '../../billing/index.js'
+import type { AdapterAuth } from '../auth.js'
 
 /**
  * What the adapter reads from a stack: the auth instance that validates the cookie's token.
  * `touchSession` is optional so an auth of your own with only `validateSession` still fits;
- * without it `refreshCookie` stays `null`.
+ * without it `refreshCookie` and `user` stay `null`.
  */
-export interface FetchAdapterStack {
-  auth: Pick<AuthInstance, 'validateSession'> & Partial<Pick<AuthInstance, 'touchSession'>>
+export interface FetchAdapterStack<User = unknown> {
+  auth: AdapterAuth<User>
   /**
    * Opt in to `entitlements()` on the result of `sessionOf`: the billing instance, or anything
    * with its `entitlements` method.
@@ -53,9 +54,14 @@ export interface FetchAuthCookieOptions {
   maxAge?: number
 }
 
-export interface FetchSessionResult {
+export interface FetchSessionResult<User = unknown> {
   /** The validated session behind the auth cookie, or `null`. */
   session: AuthSession | null
+  /**
+   * The user behind the session, as `loadUser` of `createAuth` answered it; `null` without a
+   * session or without a `loadUser`.
+   */
+  user: User | null
   /**
    * The `Set-Cookie` value that deletes the auth cookie, when the request carried one that is
    * unknown or expired; `null` otherwise. Append it to the response so the browser stops sending
@@ -76,9 +82,9 @@ export interface FetchSessionResult {
   entitlements(): Promise<BillingEntitlements | null>
 }
 
-export interface FetchAdapterInstance {
+export interface FetchAdapterInstance<User = unknown> {
   /** Validate the auth cookie of a request. */
-  sessionOf(request: Request): Promise<FetchSessionResult>
+  sessionOf(request: Request): Promise<FetchSessionResult<User>>
   /** Append the `Set-Cookie` header that stores the auth token, after a login. */
   setAuthCookie(headers: Headers, token: string, options?: FetchAuthCookieOptions): void
   /** Append the `Set-Cookie` header that deletes the auth cookie, on logout. */

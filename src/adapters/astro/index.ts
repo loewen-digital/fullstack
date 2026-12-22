@@ -9,7 +9,8 @@
  *
  *   export const onRequest = sequence(createAstroMiddleware(stack))
  *
- * The middleware populates Astro.locals with session, authSession and csrfVerified.
+ * The middleware populates Astro.locals with session, authSession and csrfVerified, and with user
+ * when the auth instance has a `loadUser`.
  * Access in .astro files and API routes via Astro.locals / context.locals.
  *
  * To extend the Locals type, add to src/env.d.ts:
@@ -23,8 +24,8 @@
 
 import type { SessionHandle } from '../../session/index.js'
 import type { SessionManager } from '../../session/index.js'
-import type { AuthInstance, AuthSession } from '../../auth/index.js'
 import type { SecurityInstance } from '../../security/index.js'
+import { authOf, type AdapterAuth } from '../auth.js'
 import type {
   AstroAPIContext,
   AstroMiddlewareNext,
@@ -46,7 +47,7 @@ export type {
 
 export interface AdapterStack {
   session?: SessionManager
-  auth?: AuthInstance
+  auth?: AdapterAuth
   security?: SecurityInstance
 }
 
@@ -79,7 +80,8 @@ const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
  *
  * Per request:
  *  1. Loads session → context.locals.session
- *  2. Validates auth token → context.locals.authSession
+ *  2. Validates auth token → context.locals.authSession,
+ *     and context.locals.user (if auth has a `loadUser`)
  *  3. Enforces CSRF for non-GET mutations
  *  4. Persists session after the route handler resolves
  */
@@ -104,15 +106,10 @@ export function createAstroMiddleware(
 
     // ── 2. Validate auth token ─────────────────────────────────────────────
     if (stack.auth) {
-      const token = cookies.get(authCookie)?.value
-      let authSession: AuthSession | null = null
-
-      if (token) {
-        authSession = await stack.auth.validateSession(token)
-      }
-
+      const { session, user } = await authOf(stack.auth, cookies.get(authCookie)?.value)
       const loc = locals as FullstackAstroLocals
-      loc.authSession = authSession
+      loc.authSession = session
+      if (stack.auth.loadsUser) loc.user = user
     }
 
     // ── 3. CSRF check ──────────────────────────────────────────────────────

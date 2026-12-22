@@ -14,6 +14,7 @@
  *   }
  */
 
+import { authOf } from '../auth.js'
 import { parseCookies, serializeCookie } from '../cookies.js'
 import type { BillingEntitlements } from '../../billing/index.js'
 import type {
@@ -40,10 +41,10 @@ const SAME_SITE = { lax: 'Lax', strict: 'Strict', none: 'None' } as const
  * `SameSite=Lax`, 7 days. `Secure` is on unless `secure` says otherwise: the helpers that write a
  * cookie get response headers, not the request, so they cannot tell HTTPS from HTTP themselves.
  */
-export function createFetchAdapter(
-  stack: FetchAdapterStack,
+export function createFetchAdapter<User = unknown>(
+  stack: FetchAdapterStack<User>,
   options: FetchAdapterOptions = {},
-): FetchAdapterInstance {
+): FetchAdapterInstance<User> {
   const { auth, billing } = stack
   const authCookie = options.authCookie ?? 'fs_token'
   const sameSite = SAME_SITE[options.sameSite ?? 'lax']
@@ -60,21 +61,26 @@ export function createFetchAdapter(
   }
 
   return {
-    async sessionOf(request: Request): Promise<FetchSessionResult> {
+    async sessionOf(request: Request): Promise<FetchSessionResult<User>> {
       const header = request.headers.get('cookie')
       const token = header ? parseCookies(header)[authCookie] : undefined
       const nothing = async (): Promise<null> => null
       if (!token) {
-        return { session: null, clearCookie: null, refreshCookie: null, entitlements: nothing }
+        return {
+          session: null,
+          user: null,
+          clearCookie: null,
+          refreshCookie: null,
+          entitlements: nothing,
+        }
       }
 
-      const { session, extended } = auth.touchSession
-        ? await auth.touchSession(token)
-        : { session: await auth.validateSession(token), extended: false }
+      const { session, user, extended } = await authOf(auth, token)
       if (session) {
         let resolved: Promise<BillingEntitlements | null> | undefined
         return {
           session,
+          user,
           clearCookie: null,
           refreshCookie: extended
             ? cookie(token, secondsUntil(session.expiresAt), isSecureRequest(request))
@@ -86,6 +92,7 @@ export function createFetchAdapter(
       // Here the request is at hand, so the deleting cookie matches its scheme.
       return {
         session: null,
+        user: null,
         clearCookie: cookie('', 0, isSecureRequest(request)),
         refreshCookie: null,
         entitlements: nothing,

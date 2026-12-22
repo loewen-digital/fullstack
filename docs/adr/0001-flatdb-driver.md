@@ -47,6 +47,7 @@ Why not a `PathCollection`: a collection rewrites `sessions/_index.json`, which 
 
 - `users` is the app's own users collection. Documents need `email`, optionally `passwordHash` and `emailVerifiedAt`; with a zod schema and the default `unknownFields: 'strip'` the schema must declare them. `findUserByEmail` is `findOne({ email })`, `findUserById` is `findById(id)`; flatdb's `_id` is exposed as `id`.
 - `sessions`: `createSession` is `insert`, `findSession(token)` is `findOne({ token })`, `deleteSession(token)` is `delete({ token })`, `deleteExpiredSessions(userId)` is `delete({ userId, expiresAt: { $lt: now } })`.
+  Amendment 2026-12-22: a session's `_id` is its token hash and `findSession(token)` is `findById(token)`, one object instead of a lookup and a document on R2 ([decision 0044](../decisions/0044-user-id-in-the-session-token.md)).
 - `tokens`: `createToken` is `insert`, `findToken(token, type)` is `findOne({ token, type })`, `markTokenUsed(id)` is `update({ _id: id }, { usedAt })`.
 - Dates are stored as ISO 8601 strings (JSON has no `Date`; ISO strings order correctly under flatdb's plain `<` comparison) and turned back into `Date` on the way out.
 

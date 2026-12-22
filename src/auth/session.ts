@@ -1,5 +1,5 @@
-import type { AuthDbAdapter, AuthSession, AuthUser, TouchedAuthSession } from './types.js'
-import { hashToken, randomToken } from './opaque-token.js'
+import type { AuthDbAdapter, AuthSession, AuthUser, LoadUser, TouchedAuthSession } from './types.js'
+import { hashToken, sessionToken, userIdIn } from './opaque-token.js'
 
 /**
  * Create a new authenticated session for a user.
@@ -16,7 +16,7 @@ export async function createAuthSession(
 ): Promise<AuthSession> {
   await db.deleteExpiredSessions(user.id)
 
-  const token = randomToken()
+  const token = sessionToken(user.id)
   const now = new Date()
   const expiresAt = new Date(now.getTime() + ttlSeconds * 1000)
 
@@ -40,8 +40,35 @@ function reportExtensionFailure(error: unknown): void {
   console.error('auth: session extension failed', error)
 }
 
+export interface TouchOptions<User> {
+  extension?: SessionExtension
+  /** Called with what the store threw while the session was being extended */
+  onError?: (error: unknown) => void
+  /** Reads the user behind the session; a session whose user is gone is not valid */
+  loadUser?: LoadUser<User>
+}
+
 /**
- * Validate a session token and, with `extension`, move its expiry to now plus the TTL.
+ * Read a user nobody may end up asking for: a failure stays in the promise for whoever awaits it
+ * and is no unhandled rejection when the token turns out to belong to no session.
+ */
+function startLoading<User>(
+  loadUser: LoadUser<User>,
+  userId: string | number,
+): Promise<User | null | undefined> {
+  const loading = (async () => loadUser(userId))()
+  loading.catch(() => {})
+  return loading
+}
+
+/**
+ * Validate a session token, read its user with `loadUser` and, with `extension`, move the
+ * session's expiry to now plus the TTL.
+ *
+ * The user is read at the same time as the session, by the id the token names. That id is only a
+ * guess until the session is found: the user is answered when the session is valid and says the
+ * same id, and is read by the session's id when it does not. A user that is gone ends the
+ * session, as an expiry does.
  *
  * The store is written when the new expiry lies at least `afterSeconds` behind the stored one.
  * A session expires one TTL after its last extension, so that distance is the time since then,
@@ -55,20 +82,36 @@ function reportExtensionFailure(error: unknown): void {
  * The returned session carries the presented token, not the stored hash, so
  * `destroyAuthSession(db, session.token)` works on what this returns.
  */
-export async function touchAuthSession(
+export async function touchAuthSession<User = never>(
   db: AuthDbAdapter,
   token: string,
-  extension?: SessionExtension,
-  onError: (error: unknown) => void = reportExtensionFailure,
-): Promise<TouchedAuthSession> {
+  options: TouchOptions<User> = {},
+): Promise<TouchedAuthSession<User>> {
+  const { extension, loadUser, onError = reportExtensionFailure } = options
+  const none = { session: null, user: null, extended: false }
+
   const hash = await hashToken(token)
+  const namedId = loadUser ? userIdIn(token) : undefined
+  const loading = loadUser && namedId !== undefined ? startLoading(loadUser, namedId) : undefined
+
   const session = await db.findSession(hash)
-  if (!session) return { session: null, extended: false }
+  if (!session) return none
   const now = new Date()
   if (session.expiresAt < now) {
     await db.deleteSession(hash)
-    return { session: null, extended: false }
+    return none
   }
+
+  let user: User | null = null
+  if (loadUser) {
+    const sameId = loading !== undefined && namedId === session.userId
+    user = (await (sameId ? loading : loadUser(session.userId))) ?? null
+    if (user === null) {
+      await db.deleteSession(hash)
+      return none
+    }
+  }
+
   if (extension && db.updateSessionExpiry) {
     const expiresAt = new Date(now.getTime() + extension.ttlSeconds * 1000)
     if (expiresAt.getTime() - session.expiresAt.getTime() >= extension.afterSeconds * 1000) {
@@ -76,25 +119,24 @@ export async function touchAuthSession(
         await db.updateSessionExpiry(hash, expiresAt)
       } catch (error) {
         onError(error)
-        return { session: { ...session, token }, extended: false }
+        return { session: { ...session, token }, user, extended: false }
       }
-      return { session: { ...session, expiresAt, token }, extended: true }
+      return { session: { ...session, expiresAt, token }, user, extended: true }
     }
   }
-  return { session: { ...session, token }, extended: false }
+  return { session: { ...session, token }, user, extended: false }
 }
 
 /**
  * Validate a session token. Returns the session if valid, null if expired or not found;
- * extends it like `touchAuthSession` without saying so.
+ * extends it like `touchAuthSession` without saying so. Reads the session only, never the user.
  */
 export async function validateAuthSession(
   db: AuthDbAdapter,
   token: string,
-  extension?: SessionExtension,
-  onError?: (error: unknown) => void,
+  options: Omit<TouchOptions<never>, 'loadUser'> = {},
 ): Promise<AuthSession | null> {
-  return (await touchAuthSession(db, token, extension, onError)).session
+  return (await touchAuthSession(db, token, options)).session
 }
 
 /**

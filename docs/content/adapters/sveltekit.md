@@ -88,7 +88,8 @@ export {}
 | Property | Type | Set when |
 |---|---|---|
 | `session` | `SessionHandle` | the stack has `session`. Flash, old input, values; committed after the response, cookie written when its value changed |
-| `authSession` | `AuthSession \| null` | the stack has `auth`. The validated session behind the auth cookie, or `null`. Its `userId` is the key to load the user yourself; the adapter has no user store and puts no user object here |
+| `authSession` | `AuthSession \| null` | the stack has `auth`. The validated session behind the auth cookie, or `null`. Its `userId` is the key to the user |
+| `user` | `User \| null` | the auth instance has a [`loadUser`](/modules/auth#the-current-user). What it answered for the signed-in user, `null` without one, read at the same time as the session. `FullstackLocals<User>` types it |
 | `csrfVerified` | `boolean` | the stack has `security` and the method is not GET, HEAD or OPTIONS. See [CSRF](#csrf) |
 | `entitlements` | `() => Promise<BillingEntitlements \| null>` | the object handed to `createHandle` has `billing` (`createHandle({ ...stack, billing })`). What the signed-in user has paid for, `null` without one; reads the billing store on the first call of a request, and not at all when no route asks. See [billing](/modules/billing#entitlements) |
 

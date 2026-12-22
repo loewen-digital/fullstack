@@ -29,7 +29,7 @@ const auth = createAuth({ sessionTtl: 7 * 24 * 3600 }, { db })
 
 ## Passwords and login
 
-Registration is yours: hash the password and store the user with its `passwordHash` where the adapter's `findUserByEmail` finds it again. Login verifies the hash and opens a session. The session's `token` is opaque; it goes into an `httpOnly` cookie (`setAuthCookie` in SvelteKit) and is the only thing the browser holds. The store holds only its SHA-256 hash, so a backup or a bucket listing of the sessions logs nobody in.
+Registration is yours: hash the password and store the user with its `passwordHash` where the adapter's `findUserByEmail` finds it again. Login verifies the hash and opens a session. The session's `token` is opaque; it goes into an `httpOnly` cookie (`setAuthCookie` in SvelteKit) and is the only thing the browser holds. The store holds only its SHA-256 hash, so a backup or a bucket listing of the sessions logs nobody in. Next to its random part the token names the user id, encoded and not encrypted: whoever holds the cookie can read the id, and a token with another id in it belongs to no session.
 
 ```ts
 async function register(email: string, password: string) {
@@ -51,14 +51,40 @@ Hashing is scrypt through `node:crypto`; the parameters travel in the hash. `cre
 
 ## The current user
 
-`validateSession(token)` returns the `AuthSession` behind a token, or `null` when the token is unknown or expired; an expired session is deleted on the way. The session carries the user id, the user record is one adapter call away. Its `token` is the one you presented, so `destroySession(session.token)` works on what `validateSession` returned.
+`validateSession(token)` returns the `AuthSession` behind a token, or `null` when the token is unknown or expired; an expired session is deleted on the way. Its `token` is the one you presented, so `destroySession(session.token)` works on what `validateSession` returned.
+
+The session carries the user id. Most requests need more of the user than that, so give `createAuth` a `loadUser`, which reads the user from your own store as your app wants to see it. `touchSession` then answers the session and its user, and the framework adapters put the user next to `authSession` on every request:
 
 ```ts
-async function currentUser(token: string | undefined) {
-  const session = token ? await auth.validateSession(token) : null
-  return session ? db.findUserById(session.userId) : null
+interface SessionUser {
+  id: string
+  email: string
+}
+
+const withUser = createAuth(
+  { sessionTtl: 7 * 24 * 3600 },
+  {
+    db,
+    async loadUser(id): Promise<SessionUser | null> {
+      const user = await db.findUserById(id) // or your own table or collection, with your own fields
+      return user && { id: String(user.id), email: user.email } // no password hash
+    },
+  },
+)
+
+async function currentUser(token: string) {
+  const { user } = await withUser.touchSession(token)
+  return user // SessionUser | null
 }
 ```
+
+- **One round trip.** The user is read at the same time as the session, not after it: the token names the user id. Where storage is a network call away, as an R2 bucket is, a signed-in request waits once instead of twice ([decision 0044](https://github.com/loewen-digital/fullstack/blob/main/docs/decisions/0044-user-id-in-the-session-token.md)).
+- **As current as your store.** Nothing is cached and no field of the user is copied into the session.
+- **Only read in it.** Until the session is found, the id is what a client sent. The user is answered only when the session is valid and belongs to that id; what `loadUser` answers or throws for any other token is dropped. For a valid session its error leaves `touchSession`.
+- **No user, no session.** When `loadUser` answers `null` or `undefined` the session is deleted and answered as none, so a deleted account is signed out on its next request.
+- **Pick the fields.** What `loadUser` returns is one `return { user }` away from the browser: leave the password hash out.
+
+`validateSession` reads the session only and does not ask `loadUser`.
 
 ## Signed in while in use
 
@@ -232,6 +258,7 @@ async function finishGithubLogin(code: string, state: string) {
 | Dependency | Type | Description |
 |---|---|---|
 | `db` | `AuthDbAdapter` | Storage for users, sessions and tokens (required) |
+| `loadUser` | `(userId) => Promise<User \| null \| undefined>` | Reads [the current user](#the-current-user) for `touchSession` and the framework adapters. Without it they answer no user |
 
 ## The adapter
 
@@ -249,4 +276,4 @@ async function finishGithubLogin(code: string, state: string) {
 
 Session and one-time tokens reach the adapter hashed: `createSession` and `createToken` receive the SHA-256 hash of the raw token in `token`, and `findSession`, `deleteSession` and `findToken` are called with the same hash. The adapter stores and compares what it gets and never sees a raw token, so nothing that reads the store can log in or reset a password ([decision 0011](https://github.com/loewen-digital/fullstack/blob/main/docs/decisions/0011-tokens-stored-hashed.md)). `hashToken(raw)` from `@loewen-digital/fullstack/auth` computes the stored value when your own code has to find the record behind a token. A login code reaches `createToken` as its HMAC, with `attempts: 0` for the adapter to store ([decision 0018](https://github.com/loewen-digital/fullstack/blob/main/docs/decisions/0018-login-codes.md)).
 
-`@loewen-digital/fullstack/auth/flatdb` ships `createFlatdbAuthAdapter({ users, sessions, tokens })` for flatdb collections; the [guide](/guides/auth-on-flatdb) has the schemas.
+`@loewen-digital/fullstack/auth/flatdb` ships `createFlatdbAuthAdapter({ users, sessions, tokens })` for flatdb collections, 0.4 or newer; the [guide](/guides/auth-on-flatdb) has the schemas.

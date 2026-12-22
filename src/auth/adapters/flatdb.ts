@@ -21,7 +21,10 @@ export interface FlatdbCollection {
 export interface FlatdbAuthCollections {
   /** The app's own users collection. Documents carry `email`, `passwordHash`, `emailVerifiedAt`. */
   users: FlatdbCollection
-  /** Auth sessions: `userId`, `token` (the SHA-256 hash, as the auth module hands it over), `expiresAt`, `createdAt`. */
+  /**
+   * Auth sessions: `userId`, `token` (the SHA-256 hash, as the auth module hands it over),
+   * `expiresAt`, `createdAt`. The hash is also the document's `_id`.
+   */
   sessions: FlatdbCollection
   /**
    * One-time tokens: `userId`, `token` (the hash), `type`, `expiresAt`, `createdAt`, and
@@ -38,6 +41,10 @@ export interface FlatdbAuthCollections {
  * `id` the auth module sees. When a collection has a zod schema, that schema
  * must declare the fields listed on `FlatdbAuthCollections`; flatdb strips
  * unknown fields on write by default.
+ *
+ * A session is stored under the hash of its token, so finding it reads one object where flatdb
+ * reads single objects, as on R2, whatever the collection declares as `unique`
+ * (docs/decisions/0044). That takes a flatdb that accepts an `_id` on insert, 0.4 or newer.
  *
  * Usage:
  *   const db = flatdb(adapter, { users: collection(userSchema), sessions: collection(), tokens: collection() })
@@ -61,6 +68,7 @@ export function createFlatdbAuthAdapter(collections: FlatdbAuthCollections): Aut
 
     async createSession(data) {
       const doc = await sessions.insert({
+        _id: data.token,
         userId: data.userId,
         token: data.token,
         expiresAt: data.expiresAt.toISOString(),
@@ -70,7 +78,7 @@ export function createFlatdbAuthAdapter(collections: FlatdbAuthCollections): Aut
     },
 
     async findSession(token) {
-      const doc = await sessions.findOne({ token })
+      const doc = await sessions.findById(token)
       return doc ? toSession(doc) : null
     },
 

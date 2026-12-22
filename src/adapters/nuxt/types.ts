@@ -15,6 +15,7 @@ export interface H3EventContext {
   /** Populated by the fullstack middleware */
   session?: SessionHandle
   authSession?: AuthSession | null
+  user?: unknown
   csrfVerified?: boolean
 }
 
@@ -65,7 +66,7 @@ export type NitroMiddleware = H3EventHandler<void | undefined>
 
 // ── Fullstack context extension ────────────────────────────────────────────────
 
-export interface FullstackNuxtContext {
+export interface FullstackNuxtContext<User = unknown> {
   /**
    * The session handle for the current request.
    * Available when session module is configured.
@@ -76,6 +77,12 @@ export interface FullstackNuxtContext {
    * The authenticated session for the current request.
    */
   authSession?: AuthSession | null
+
+  /**
+   * The user behind `authSession`, as `loadUser` of `createAuth` answered it; `null` when nobody
+   * is signed in. Not set without a `loadUser`.
+   */
+  user?: User | null
 
   /**
    * Whether CSRF verification passed for mutating requests.

@@ -16,9 +16,9 @@
 
 import type { FullstackLocals, SvelteKitHandle, SvelteKitRequestEvent } from './types.js'
 import type { SessionManager, SessionHandle } from '../../session/index.js'
-import type { AuthInstance, AuthSession } from '../../auth/index.js'
 import type { SecurityInstance } from '../../security/index.js'
 import type { BillingEntitlements } from '../../billing/index.js'
+import { authOf, type AdapterAuth } from '../auth.js'
 
 export type {
   FullstackLocals,
@@ -38,8 +38,9 @@ export interface AdapterStack {
   /**
    * The auth instance. `touchSession` is optional so an auth of your own with only
    * `validateSession` still fits; without it the handle never sends the auth cookie again.
+   * With `loadUser` on the instance the handle sets `locals.user`.
    */
-  auth?: Pick<AuthInstance, 'validateSession'> & Partial<Pick<AuthInstance, 'touchSession'>>
+  auth?: AdapterAuth
   security?: SecurityInstance
   /**
    * Opt in to `locals.entitlements()`: the billing instance, or anything with its
@@ -84,6 +85,7 @@ const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
  * What it does per request:
  *  1. Opens the session from its cookie (if session module configured) → event.locals.session
  *  2. Reads auth token from cookie → validates session → event.locals.authSession,
+ *     with the user next to it → event.locals.user (if auth has a `loadUser`),
  *     and sets the auth cookie again when the session was extended (`sessionExtendAfter`)
  *  3. Enforces CSRF for non-GET mutations (if security module configured)
  *     and puts the lazy `event.locals.entitlements()` there (if billing is in the stack)
@@ -108,23 +110,17 @@ export function createHandle(stack: AdapterStack, options: HandleOptions = {}): 
     // ── 2. Validate auth token ─────────────────────────────────────────────
     if (stack.auth) {
       const token = event.cookies.get(authCookie)
-      let authSession: AuthSession | null = null
+      const { session, user, extended } = await authOf(stack.auth, token)
 
-      if (token) {
-        const touched = stack.auth.touchSession
-          ? await stack.auth.touchSession(token)
-          : { session: await stack.auth.validateSession(token), extended: false }
-        authSession = touched.session
-
-        // An extended session (`sessionExtendAfter`): the cookie has to live as long. Set before
-        // the route runs, so a logout in the route, `clearAuthCookie`, still wins.
-        if (authSession && touched.extended) {
-          const maxAge = Math.ceil((authSession.expiresAt.getTime() - Date.now()) / 1000)
-          setAuthCookie(event, token, { authCookie, maxAge: Math.max(0, maxAge) })
-        }
+      // An extended session (`sessionExtendAfter`): the cookie has to live as long. Set before
+      // the route runs, so a logout in the route, `clearAuthCookie`, still wins.
+      if (token && session && extended) {
+        const maxAge = Math.ceil((session.expiresAt.getTime() - Date.now()) / 1000)
+        setAuthCookie(event, token, { authCookie, maxAge: Math.max(0, maxAge) })
       }
 
-      locals.authSession = authSession
+      locals.authSession = session
+      if (stack.auth.loadsUser) locals.user = user
     }
 
     // ── 2b. Entitlements, read when a route asks and once per request ──────

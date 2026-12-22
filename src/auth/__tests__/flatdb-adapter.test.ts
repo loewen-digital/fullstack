@@ -139,6 +139,130 @@ describe('full auth flow on flatdb', () => {
   })
 })
 
+describe('a signed-in request on a store that reads single objects', () => {
+  /** Storage like R2: every read is a round trip. `rounds` says after how many others one began. */
+  class RemoteAdapter extends MemoryAdapter {
+    readonly pointReads = true
+    reads: { path: string; round: number }[] = []
+    private answered = 0
+
+    private async trip<T>(path: string, answer: () => Promise<T>): Promise<T> {
+      this.reads.push({ path, round: this.answered })
+      await new Promise((resolve) => setTimeout(resolve, 1))
+      const result = await answer()
+      this.answered++
+      return result
+    }
+
+    override read(path: string) {
+      return this.trip(path, () => super.read(path))
+    }
+
+    override readVersioned(path: string) {
+      return this.trip(path, () => super.readVersioned(path))
+    }
+
+    forget() {
+      this.reads = []
+      this.answered = 0
+    }
+  }
+
+  let storage: RemoteAdapter
+
+  /** A request of its own: collections that have read nothing yet, as on Workers. */
+  function openRequest() {
+    storage.forget()
+    const db = flatdb(storage, {
+      users: collection(undefined, { unique: ['email'] }),
+      sessions: collection(),
+      tokens: collection(),
+    })
+    const adapter = createFlatdbAuthAdapter(db)
+    const auth = createAuth(
+      { sessionTtl: 30 * 24 * 3600, sessionExtendAfter: 24 * 3600 },
+      { db: adapter, loadUser: (id) => db.users.findById(String(id)) },
+    )
+    return { db, adapter, auth }
+  }
+
+  async function signIn() {
+    const { db, adapter, auth } = openRequest()
+    const { _id } = await db.users.insert({ email: 'olga@example.com', name: 'Olga' })
+    const { token } = await auth.createSession((await adapter.findUserById(_id))!)
+    return { userId: _id, token }
+  }
+
+  beforeEach(() => {
+    storage = new RemoteAdapter()
+  })
+
+  it('has its session and its user after one round trip', async () => {
+    const { userId, token } = await signIn()
+
+    const { session, user } = await openRequest().auth.touchSession(token)
+
+    expect(session?.userId).toBe(userId)
+    expect(user?.name).toBe('Olga')
+    expect(storage.reads).toEqual([
+      { path: `users/${userId}.json`, round: 0 },
+      { path: `sessions/${await hashToken(token)}.json`, round: 0 },
+    ])
+  })
+
+  it('reads the user as it is now', async () => {
+    const { userId, token } = await signIn()
+    await openRequest().db.users.update({ _id: userId }, { name: 'Olga M.' })
+    expect((await openRequest().auth.touchSession(token)).user?.name).toBe('Olga M.')
+  })
+
+  it('refuses a session that was ended on the next request', async () => {
+    const out = await signIn()
+    await openRequest().auth.destroySession(out.token)
+    expect((await openRequest().auth.touchSession(out.token)).session).toBeNull()
+
+    const everywhere = await openRequest().auth.createSession({
+      id: out.userId,
+      email: 'olga@example.com',
+    })
+    await openRequest().auth.destroyUserSessions(out.userId)
+    expect((await openRequest().auth.touchSession(everywhere.token)).session).toBeNull()
+  })
+
+  it('refuses the session of an account that was deleted, and removes it', async () => {
+    const { userId, token } = await signIn()
+    await openRequest().db.users.delete({ _id: userId })
+
+    expect((await openRequest().auth.touchSession(token)).session).toBeNull()
+    expect(await openRequest().db.sessions.count()).toBe(0)
+  })
+
+  it('asks the store once for a token nobody was given', async () => {
+    await signIn()
+    expect((await openRequest().auth.touchSession('0'.repeat(64))).session).toBeNull()
+    expect(storage.reads).toHaveLength(1)
+  })
+
+  it('ends the sessions stored under an id of their own, and a login clears them once expired', async () => {
+    const { userId } = await signIn()
+    const old = 'a'.repeat(64)
+    await openRequest().db.sessions.insert({
+      userId,
+      token: await hashToken(old),
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      createdAt: new Date().toISOString(),
+    })
+    expect(await openRequest().auth.validateSession(old)).toBeNull()
+
+    await openRequest().db.sessions.update(
+      { token: await hashToken(old) },
+      { expiresAt: new Date(Date.now() - 1).toISOString() },
+    )
+    await openRequest().auth.createSession({ id: userId, email: 'olga@example.com' })
+    expect(await openRequest().db.sessions.count({ token: await hashToken(old) })).toBe(0)
+  })
+})
+
 describe('login codes on flatdb', () => {
   const tokenSchema = z.object({
     userId: z.string(),

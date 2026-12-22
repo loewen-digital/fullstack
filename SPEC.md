@@ -243,6 +243,7 @@ The core **never** imports or depends on any framework-specific code. Every modu
 │   │   │   └── index.ts
 │   │   ├── fetch/
 │   │   │   └── index.ts         → createFetchAdapter, isSameOrigin (Pages Functions, Workers, Hono)
+│   │   ├── auth.ts              → session and user behind the auth cookie, shared by all adapters
 │   │   └── cookies.ts           → Cookie header parsing and serializing shared by fetch, remix, nuxt
 │   ├── vite/
 │   │   ├── index.ts             → Vite plugin

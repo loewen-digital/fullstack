@@ -22,7 +22,7 @@ Design and reasoning: [ADR 0001](https://github.com/loewen-digital/fullstack/blo
 npm install @loewen-digital/flatdb zod
 ```
 
-flatdb is an optional peer dependency of fullstack; `@loewen-digital/fullstack/auth/flatdb` imports nothing from it, so the version you install is the one you use. flatdb requires Node 24.
+flatdb is an optional peer dependency of fullstack; `@loewen-digital/fullstack/auth/flatdb` imports nothing from it, so the version you install is the one you use: 0.4 or newer. flatdb requires Node 24.
 
 ## Collections
 
@@ -82,12 +82,30 @@ import type { AppDb } from './db'
 /** Auth sessions and their cookie live this long, in seconds. */
 export const SESSION_TTL = 7 * 24 * 3600
 
+/** The signed-in user as pages and endpoints see it. The password hash stays in the collection. */
+export interface SessionUser {
+  id: string
+  email: string
+  name: string | null
+}
+
 export function createAppAuth(db: AppDb) {
   const authDb = createFlatdbAuthAdapter(db)
-  const auth = createAuth({ sessionTtl: SESSION_TTL }, { db: authDb })
+  const auth = createAuth(
+    { sessionTtl: SESSION_TTL },
+    {
+      db: authDb,
+      async loadUser(id): Promise<SessionUser | null> {
+        const user = await db.users.findById(String(id))
+        return user && { id: user._id, email: user.email, name: user.name ?? null }
+      },
+    },
+  )
   return { authDb, auth }
 }
 ```
+
+`loadUser` decides what the app knows about the signed-in user on every request. It is read at the same time as the session ([auth](/modules/auth#the-current-user)); a session whose user is gone is ended.
 
 Both factories hold no state and cost nothing to create, which matters below: on Workers they are built per request. To keep users signed in while they use the app, add `sessionExtendAfter` next to `sessionTtl` ([auth](/modules/auth#signed-in-while-in-use)); the adapter writes the later `expiresAt` into the session document and the hook below sends the cookie again.
 
@@ -105,7 +123,7 @@ The cookie driver signs the session payload with HMAC-SHA256 and stores it in th
 
 Everything is built inside the request. flatdb caches a collection's index in memory and refreshes it only on its own writes, so a module-level database serves stale reads on Workers as soon as another isolate has written. The auth factories and the session manager follow the same rule because they are free to build and the session's data comes from the cookie, not from memory.
 
-The hook builds the stack and hands the request to the adapter's `createHandle`: it opens the flash session from its cookie, validates the auth cookie, sets `locals.session` and `locals.authSession`, and writes the session cookie after the response. Building the handle per request costs nothing: it is a closure over the stack.
+The hook builds the stack and hands the request to the adapter's `createHandle`: it opens the flash session from its cookie, validates the auth cookie, sets `locals.session`, `locals.authSession` and `locals.user`, and writes the session cookie after the response. Building the handle per request costs nothing: it is a closure over the stack.
 
 ```ts
 // src/hooks.server.ts
@@ -137,6 +155,7 @@ export const handle: Handle = async ({ event, resolve }) => {
 // src/app.d.ts
 import type { AuthDbAdapter, AuthInstance, AuthSession } from '@loewen-digital/fullstack/auth'
 import type { SessionHandle } from '@loewen-digital/fullstack/session'
+import type { SessionUser } from '#lib/server/auth.js'
 import type { AppDb } from '#lib/server/db.js'
 
 declare global {
@@ -147,6 +166,7 @@ declare global {
       auth: AuthInstance
       session: SessionHandle
       authSession: AuthSession | null
+      user: SessionUser | null
     }
     interface Platform {
       env: { CONTENT: R2Bucket }
@@ -157,7 +177,7 @@ declare global {
 export {}
 ```
 
-`R2Bucket` comes from `@cloudflare/workers-types` (add it to `compilerOptions.types`). `locals.authSession` carries the user id; load the user from `locals.db.users` where you need more.
+`R2Bucket` comes from `@cloudflare/workers-types` (add it to `compilerOptions.types`). `locals.user` is what `loadUser` answered, `null` when nobody is signed in; load the rest of the document from `locals.db.users` where you need more.
 
 ### Register and log in
 
@@ -206,9 +226,8 @@ import { redirect } from '@sveltejs/kit'
 import type { PageServerLoad } from './$types'
 
 export const load: PageServerLoad = async ({ locals }) => {
-  if (!locals.authSession) redirect(303, '/login')
-  const user = await locals.db.users.findById(String(locals.authSession.userId))
-  return { email: user?.email, name: user?.name, notice: locals.session.getFlash<string>('notice') }
+  if (!locals.user) redirect(303, '/login')
+  return { user: locals.user, notice: locals.session.getFlash<string>('notice') }
 }
 ```
 
@@ -247,6 +266,7 @@ Email verification and password reset work unchanged: `auth.sendVerificationEmai
 - **`nodejs_compat` is required** twice over: flatdb's entry exports `FsAdapter`, whose `node:fs` import has to resolve, and fullstack's `auth` uses `node:crypto` for scrypt.
 - **`R2Adapter` takes the binding from `platform.env`**, as in the hook above. `prefix` namespaces all keys, so one bucket can hold the database next to other files.
 - **One database per request.** Adapter, collections, `createFlatdbAuthAdapter`, `createAuth` and the session manager are built inside `handle`, never at module level. Concurrent writes to a collection's index are safe: flatdb writes `_index.json` with a compare-and-swap on the etag and retries. Two requests updating the same document at once end last-writer-wins.
+- **A signed-in request reads two objects at once.** The session is stored under the hash of its token and the token names the user, so the hook reads `sessions/<hash>.json` and `users/<id>.json` side by side: one round trip to the bucket before your code runs. `sessions` needs no `unique` for that. Sessions from fullstack 0.10 and older are stored under another id and end with the update; their users sign in once more.
 - `SESSION_SECRET` is a Workers secret; `$env/dynamic/private` reads it through `adapter-cloudflare`.
 
 ## Local development and tests

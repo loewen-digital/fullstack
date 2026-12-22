@@ -150,6 +150,38 @@ describe('sessionOf', () => {
   })
 })
 
+// ── user ───────────────────────────────────────────────────────────────────────
+
+describe('the user of a session', () => {
+  const user = { id: 'u1', name: 'Olga' }
+
+  it('is what touchSession answers next to the session, in its type', async () => {
+    const adapter = createFetchAdapter({
+      auth: {
+        validateSession: async () => null,
+        touchSession: async (token: string) =>
+          token === SESSION.token
+            ? { session: SESSION, user, extended: false }
+            : { session: null, user: null, extended: false },
+      },
+    })
+
+    const known = await adapter.sessionOf(request({ cookie: 'fs_token=valid-token' }))
+    const name: string | undefined = known.user?.name
+    expect(name).toBe('Olga')
+    expect((await adapter.sessionOf(request({ cookie: 'fs_token=stale' }))).user).toBeNull()
+    expect((await adapter.sessionOf(request())).user).toBeNull()
+  })
+
+  it('is null for an auth that answers none', async () => {
+    const { auth } = fakeAuth()
+    const result = await createFetchAdapter({ auth }).sessionOf(
+      request({ cookie: 'fs_token=valid-token' }),
+    )
+    expect(result).toMatchObject({ session: SESSION, user: null })
+  })
+})
+
 // ── refreshCookie ──────────────────────────────────────────────────────────────
 
 describe('refreshCookie of an extended session', () => {

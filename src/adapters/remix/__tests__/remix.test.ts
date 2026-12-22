@@ -363,3 +363,33 @@ describe('auth integration', () => {
     expect('user' in fsArgs).toBe(false)
   })
 })
+
+describe('the user of an auth with loadUser', () => {
+  const user = { id: 'u1', name: 'Olga' }
+  const session = { id: 's1', userId: 'u1', token: 'good' } as AuthSession
+  const auth = {
+    loadsUser: true,
+    validateSession: async () => null,
+    touchSession: async (token: string) =>
+      token === 'good'
+        ? { session, user, extended: false }
+        : { session: null, user: null, extended: false },
+  }
+
+  it.each([
+    ['good', session, user],
+    ['stale', null, null],
+    [undefined, null, null],
+  ])('is in the args next to the session: cookie %s', async (cookie, authSession, expected) => {
+    const args = makeArgs({ headers: cookie ? { cookie: `fs_token=${cookie}` } : {} })
+    expect(await withFullstack(args, { auth })).toMatchObject({ authSession, user: expected })
+  })
+
+  it('has the type loadUser answers in a loader and an action', async () => {
+    const args = makeArgs({ headers: { cookie: 'fs_token=good' } })
+    const loader = createRemixLoader({ auth })((fsArgs): string | undefined => fsArgs.user?.name)
+    const action = createRemixAction({ auth })((fsArgs): string | undefined => fsArgs.user?.name)
+    expect(await loader(args)).toBe('Olga')
+    expect(await action(args)).toBe('Olga')
+  })
+})

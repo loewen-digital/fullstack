@@ -25,8 +25,8 @@
 
 import type { SessionHandle } from '../../session/index.js'
 import type { SessionManager } from '../../session/index.js'
-import type { AuthInstance, AuthSession } from '../../auth/index.js'
 import type { SecurityInstance } from '../../security/index.js'
+import { authOf, type AdapterAuth } from '../auth.js'
 import { parseCookies, serializeCookie } from '../cookies.js'
 import type {
   RemixFunctionArgs,
@@ -49,9 +49,10 @@ export type {
 
 // ── Stack shape ────────────────────────────────────────────────────────────────
 
-export interface AdapterStack {
+export interface AdapterStack<User = unknown> {
   session?: SessionManager
-  auth?: AuthInstance
+  /** With `loadUser` on the instance the args carry `user`, in the type it answers */
+  auth?: AdapterAuth<User>
   security?: SecurityInstance
 }
 
@@ -85,11 +86,11 @@ function getRequestCookie(request: Request, name: string): string | undefined {
 
 // ── Core: build the enriched args ─────────────────────────────────────────────
 
-async function buildFullstackArgs(
+async function buildFullstackArgs<User>(
   args: RemixFunctionArgs,
-  stack: AdapterStack,
+  stack: AdapterStack<User>,
   options: Required<RemixAdapterOptions>,
-): Promise<{ fsArgs: FullstackRemixArgs; sessionHandle?: SessionHandle }> {
+): Promise<{ fsArgs: FullstackRemixArgs<User>; sessionHandle?: SessionHandle }> {
   const { request } = args
   const { sessionCookie, authCookie, csrfExemptPaths } = options
 
@@ -100,13 +101,7 @@ async function buildFullstackArgs(
   }
 
   // 2. Auth validation
-  let authSession: AuthSession | null = null
-  if (stack.auth) {
-    const token = getRequestCookie(request, authCookie)
-    if (token) {
-      authSession = await stack.auth.validateSession(token)
-    }
-  }
+  const auth = stack.auth && (await authOf(stack.auth, getRequestCookie(request, authCookie)))
 
   // 3. CSRF check
   let csrfVerified: boolean | undefined
@@ -142,10 +137,11 @@ async function buildFullstackArgs(
     })
   }
 
-  const fsArgs: FullstackRemixArgs = {
+  const fsArgs: FullstackRemixArgs<User> = {
     ...args,
     session: sessionHandle,
-    ...(stack.auth ? { authSession } : {}),
+    ...(auth ? { authSession: auth.session } : {}),
+    ...(auth && stack.auth?.loadsUser ? { user: auth.user } : {}),
     ...(csrfVerified !== undefined ? { csrfVerified } : {}),
     commitSession,
   }
@@ -164,14 +160,17 @@ async function buildFullstackArgs(
  *   const withFullstack = createRemixLoader(stack)
  *   export const loader = withFullstack(async ({ session, authSession }) => { ... })
  */
-export function createRemixLoader(stack: AdapterStack, options: RemixAdapterOptions = {}) {
+export function createRemixLoader<User = unknown>(
+  stack: AdapterStack<User>,
+  options: RemixAdapterOptions = {},
+) {
   const opts: Required<RemixAdapterOptions> = {
     sessionCookie: options.sessionCookie ?? 'fsid',
     authCookie: options.authCookie ?? 'fs_token',
     csrfExemptPaths: options.csrfExemptPaths ?? [],
   }
 
-  return function wrapLoader<T>(handler: FullstackLoaderFunction<T>) {
+  return function wrapLoader<T>(handler: FullstackLoaderFunction<T, User>) {
     return async function loader(args: LoaderFunctionArgs): Promise<T> {
       const { fsArgs } = await buildFullstackArgs(args, stack, opts)
       return handler(fsArgs)
@@ -186,14 +185,17 @@ export function createRemixLoader(stack: AdapterStack, options: RemixAdapterOpti
  *   const withFullstack = createRemixAction(stack)
  *   export const action = withFullstack(async ({ session, csrfVerified }) => { ... })
  */
-export function createRemixAction(stack: AdapterStack, options: RemixAdapterOptions = {}) {
+export function createRemixAction<User = unknown>(
+  stack: AdapterStack<User>,
+  options: RemixAdapterOptions = {},
+) {
   const opts: Required<RemixAdapterOptions> = {
     sessionCookie: options.sessionCookie ?? 'fsid',
     authCookie: options.authCookie ?? 'fs_token',
     csrfExemptPaths: options.csrfExemptPaths ?? [],
   }
 
-  return function wrapAction<T>(handler: FullstackActionFunction<T>) {
+  return function wrapAction<T>(handler: FullstackActionFunction<T, User>) {
     return async function action(args: ActionFunctionArgs): Promise<T> {
       const { fsArgs } = await buildFullstackArgs(args, stack, opts)
       return handler(fsArgs)
@@ -205,11 +207,11 @@ export function createRemixAction(stack: AdapterStack, options: RemixAdapterOpti
  * Lower-level: build fullstack args for a single request.
  * Useful when you want finer control or want to share logic between loader and action.
  */
-export async function withFullstack(
+export async function withFullstack<User = unknown>(
   args: RemixFunctionArgs,
-  stack: AdapterStack,
+  stack: AdapterStack<User>,
   options: RemixAdapterOptions = {},
-): Promise<FullstackRemixArgs> {
+): Promise<FullstackRemixArgs<User>> {
   const opts: Required<RemixAdapterOptions> = {
     sessionCookie: options.sessionCookie ?? 'fsid',
     authCookie: options.authCookie ?? 'fs_token',

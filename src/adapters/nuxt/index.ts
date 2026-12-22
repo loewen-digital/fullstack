@@ -8,14 +8,15 @@
  *
  *   export default createNuxtMiddleware(stack)
  *
- * The middleware populates event.context with session, authSession and csrfVerified.
+ * The middleware populates event.context with session, authSession and csrfVerified, and with user
+ * when the auth instance has a `loadUser`.
  * Access them in API routes and server middleware via event.context.session, etc.
  */
 
 import type { SessionHandle } from '../../session/index.js'
 import type { SessionManager } from '../../session/index.js'
-import type { AuthInstance, AuthSession } from '../../auth/index.js'
 import type { SecurityInstance } from '../../security/index.js'
+import { authOf, type AdapterAuth } from '../auth.js'
 import { parseCookies, serializeCookie, type CookieAttributes } from '../cookies.js'
 import type { H3Event, H3EventHandler, FullstackNuxtContext } from './types.js'
 
@@ -31,7 +32,7 @@ export type {
 
 export interface AdapterStack {
   session?: SessionManager
-  auth?: AuthInstance
+  auth?: AdapterAuth
   security?: SecurityInstance
 }
 
@@ -126,7 +127,8 @@ export function isSecureRequest(event: H3Event): boolean {
  *
  * What it does per request:
  *  1. Loads session (if session module configured) → event.context.session
- *  2. Validates auth token from cookie → event.context.authSession
+ *  2. Validates auth token from cookie → event.context.authSession,
+ *     and event.context.user (if auth has a `loadUser`)
  *  3. Enforces CSRF for non-GET mutations (if security module configured)
  */
 export function createNuxtMiddleware(
@@ -148,14 +150,10 @@ export function createNuxtMiddleware(
 
     // ── 2. Validate auth token ───────────────────────────────────────────────
     if (stack.auth) {
-      const token = getRequestCookie(event, authCookie)
-      let authSession: AuthSession | null = null
-
-      if (token) {
-        authSession = await stack.auth.validateSession(token)
-      }
-
-      ;(event.context as FullstackNuxtContext).authSession = authSession
+      const { session, user } = await authOf(stack.auth, getRequestCookie(event, authCookie))
+      const context = event.context as FullstackNuxtContext
+      context.authSession = session
+      if (stack.auth.loadsUser) context.user = user
     }
 
     // ── 3. CSRF check ────────────────────────────────────────────────────────

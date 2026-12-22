@@ -1,6 +1,6 @@
 import type {
   AuthConfig,
-  AuthDbAdapter,
+  AuthDeps,
   AuthInstance,
   AuthUser,
   AuthSession,
@@ -26,20 +26,20 @@ import { sendLoginCode, verifyLoginCode, type LoginCodeOptions } from './login-c
 import { createOAuthProvider } from './oauth.js'
 
 export type {
+  AuthConfig,
+  AuthDbAdapter,
+  AuthDeps,
   AuthInstance,
-  AuthUser,
   AuthSession,
   AuthSweep,
-  AuthDbAdapter,
-  AuthConfig,
-  TouchedAuthSession,
-}
-export type {
   AuthToken,
+  AuthUser,
+  LoadUser,
   OAuthProvider,
   OAuthProviderConfig,
   OAuthTokens,
   OAuthUserInfo,
+  TouchedAuthSession,
 } from './types.js'
 export { hashPassword, verifyPassword } from './password.js'
 export { hashToken } from './opaque-token.js'
@@ -55,9 +55,17 @@ export { createOAuthProvider } from './oauth.js'
  *   const auth = createAuth({ sessionTtl: 604800 }, { db: myAuthAdapter })
  *   const session = await auth.createSession(user)
  *   const valid = await auth.validateSession(session.token)
+ *
+ * With `loadUser` next to `db`, `touchSession` and the framework adapters also answer the user,
+ * read at the same time as the session:
+ *   const auth = createAuth({}, { db: myAuthAdapter, loadUser: (id) => findProfile(id) })
  */
-export function createAuth(config: AuthConfig, deps: { db: AuthDbAdapter }): AuthInstance {
-  const { db } = deps
+export function createAuth<User = never>(
+  config: AuthConfig,
+  deps: AuthDeps<User>,
+): AuthInstance<User> {
+  const { db, loadUser } = deps
+  const { onError } = config
   const sessionTtl = config.sessionTtl ?? 7 * 24 * 3600
   const emailVerificationTtl = config.emailVerificationTtl ?? 24 * 3600
   const passwordResetTtl = config.passwordResetTtl ?? 3600
@@ -101,12 +109,14 @@ export function createAuth(config: AuthConfig, deps: { db: AuthDbAdapter }): Aut
     },
 
     validateSession(token: string): Promise<AuthSession | null> {
-      return validateAuthSession(db, token, extension, config.onError)
+      return validateAuthSession(db, token, { extension, onError })
     },
 
-    touchSession(token: string): Promise<TouchedAuthSession> {
-      return touchAuthSession(db, token, extension, config.onError)
+    touchSession(token: string): Promise<TouchedAuthSession<User>> {
+      return touchAuthSession(db, token, { extension, onError, loadUser })
     },
+
+    loadsUser: loadUser !== undefined,
 
     destroySession(token: string): Promise<void> {
       return destroyAuthSession(db, token)

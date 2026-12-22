@@ -18,13 +18,15 @@
  *       interface Locals extends FullstackLocals {}
  *     }
  *   }
+ *
+ * With `loadUser` on the auth instance, `FullstackLocals<SessionUser>` types `locals.user`.
  */
 
 import type { SessionHandle } from '../../session/index.js'
 import type { AuthSession } from '../../auth/index.js'
 import type { BillingEntitlements } from '../../billing/index.js'
 
-export interface FullstackLocals {
+export interface FullstackLocals<User = unknown> {
   /**
    * The session handle for the current request.
    * Available when session module is configured.
@@ -36,6 +38,12 @@ export interface FullstackLocals {
    * Available when auth module is configured and the request is authenticated.
    */
   authSession?: AuthSession | null
+
+  /**
+   * The user behind `authSession`, as `loadUser` of `createAuth` answered it; `null` when nobody
+   * is signed in. Not set without a `loadUser`.
+   */
+  user?: User | null
 
   /**
    * Whether the current request has passed CSRF verification.

@@ -21,16 +21,38 @@ export interface AuthSession {
   /**
    * In the store: the SHA-256 hash of the raw token, as `AuthDbAdapter` receives
    * and looks it up. On the sessions `createSession` and `validateSession`
-   * return: the raw token, the value the cookie carries.
+   * return: the raw token, the value the cookie carries. The raw token names the user id, readable
+   * for whoever holds it.
    */
   token: string
   expiresAt: Date
   createdAt: Date
 }
 
-/** What `touchSession` answers: the validated session and whether its expiry was just moved. */
-export interface TouchedAuthSession {
+/**
+ * Reads the user behind a session from the app's own store, as the app wants to see it on every
+ * request: leave the password hash out. `null` or `undefined` says there is no such user, which
+ * ends the session.
+ *
+ * It runs at the same time as the read of the session, with the id the token names. Until the
+ * session is found that id is only what a client sent, so this function reads and does nothing
+ * else. What it answers or throws for a token without a valid session is dropped.
+ */
+export type LoadUser<User> = (userId: string | number) => Promise<User | null | undefined>
+
+/** What `createAuth` works with besides its config. */
+export interface AuthDeps<User = unknown> {
+  /** Storage for users, sessions and tokens */
+  db: AuthDbAdapter
+  /** Opt in to the user on `touchSession` and, through the adapters, on every request */
+  loadUser?: LoadUser<User>
+}
+
+/** What `touchSession` answers: the validated session, its user and whether its expiry was moved. */
+export interface TouchedAuthSession<User = unknown> {
   session: AuthSession | null
+  /** What `loadUser` answered for the session's user; `null` without a session or a `loadUser` */
+  user: User | null
   /**
    * `true` when this call wrote a later `expiresAt`; the cookie then has to be sent again.
    * `false` also when the write failed: the failure goes to `onError`, the session stays as it is.
@@ -181,7 +203,7 @@ export interface AuthConfig {
   loginCodeAttempts?: number
 }
 
-export interface AuthInstance {
+export interface AuthInstance<User = unknown> {
   /** Hash a plaintext password */
   hashPassword(password: string): Promise<string>
   /** Verify a plaintext password against a stored hash */
@@ -190,14 +212,19 @@ export interface AuthInstance {
   createSession(user: AuthUser): Promise<AuthSession>
   /**
    * Validate a session token and return the associated session, or null if invalid/expired.
-   * With `sessionExtendAfter` the session's expiry moves as it does in `touchSession`.
+   * With `sessionExtendAfter` the session's expiry moves as it does in `touchSession`. Reads the
+   * session only: it does not ask `loadUser` whether the user still exists.
    */
   validateSession(token: string): Promise<AuthSession | null>
   /**
-   * `validateSession` that also says whether the expiry was moved, which only happens with
-   * `sessionExtendAfter`. The adapters call it and send the auth cookie again when `extended`.
+   * `validateSession` that also answers the user, read with `loadUser` at the same time as the
+   * session, and says whether the expiry was moved, which only happens with `sessionExtendAfter`.
+   * The adapters call it, put the user next to the session and send the auth cookie again when
+   * `extended`. A session whose user is gone is ended and answered as none.
    */
-  touchSession(token: string): Promise<TouchedAuthSession>
+  touchSession(token: string): Promise<TouchedAuthSession<User>>
+  /** Whether `createAuth` was given a `loadUser`; the adapters set `user` only then */
+  readonly loadsUser: boolean
   /** Destroy a session by token */
   destroySession(token: string): Promise<void>
   /** Destroy every session of a user: logout everywhere, the recovery step after a takeover */

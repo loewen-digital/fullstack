@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vite-plus/test'
 import { createAuth, hashToken } from '../index.js'
+import { randomToken, sessionToken, userIdIn } from '../opaque-token.js'
 import type { AuthDbAdapter, AuthUser, AuthSession, AuthToken } from '../types.js'
 
 // ─── In-memory DB adapter for testing ────────────────────────────────────────
@@ -191,7 +192,7 @@ describe('session management', () => {
   it('stores the session under the SHA-256 hash of the token, never the token', async () => {
     const user = (await db.findUserByEmail('alice@example.com'))!
     const session = await auth.createSession(user)
-    expect(session.token).toMatch(/^[0-9a-f]{64}$/)
+    expect(session.token).toMatch(/^[0-9a-f]{64}\.[\w-]+$/)
 
     expect(await db.findSession(session.token)).toBeNull()
     const stored = await db.findSession(await hashToken(session.token))
@@ -320,13 +321,21 @@ describe('session extension', () => {
     const session = await sliding.createSession(user)
 
     vi.setSystemTime(later(7 * DAY + 1))
-    expect(await sliding.touchSession(session.token)).toEqual({ session: null, extended: false })
+    expect(await sliding.touchSession(session.token)).toEqual({
+      session: null,
+      user: null,
+      extended: false,
+    })
     expect(await stored(session.token)).toBeUndefined()
   })
 
   it('answers an unknown token without a session and without a write', async () => {
     const sliding = createAuth({ sessionExtendAfter: 0 }, { db })
-    expect(await sliding.touchSession('fake-token')).toEqual({ session: null, extended: false })
+    expect(await sliding.touchSession('fake-token')).toEqual({
+      session: null,
+      user: null,
+      extended: false,
+    })
   })
 
   it('0 extends on every validation', async () => {
@@ -388,7 +397,11 @@ describe('session extension', () => {
 
     vi.setSystemTime(later(2 * DAY))
     const touched = await brittle.touchSession(session.token)
-    expect(touched).toEqual({ session: { ...session, expiresAt: later(7 * DAY) }, extended: false })
+    expect(touched).toEqual({
+      session: { ...session, expiresAt: later(7 * DAY) },
+      user: null,
+      extended: false,
+    })
     expect(onError).toHaveBeenCalledExactlyOnceWith(down)
     expect(await stored(session.token)).toEqual(later(7 * DAY))
 
@@ -423,6 +436,197 @@ describe('session extension', () => {
     } finally {
       error.mockRestore()
     }
+  })
+})
+
+describe('session token', () => {
+  it.each(['1', 'V1StGXR8', 42, 0, 'jürgen@example.com', '日本.語', ''])(
+    'names the user id it was issued for, in its type: %j',
+    (userId) => {
+      const token = sessionToken(userId)
+      expect(token).toMatch(/^[0-9a-f]{64}\.[\w-]+$/) // nothing a cookie has to escape
+      expect(userIdIn(token)).toBe(userId)
+    },
+  )
+
+  it('is random for the same user', () => {
+    expect(sessionToken('1')).not.toBe(sessionToken('1'))
+  })
+
+  it.each([
+    ['no id', randomToken()],
+    ['an empty id', 'abc.'],
+    ['no base64', 'abc.%%%'],
+    ['no JSON', `abc.${btoa('nope')}`],
+    ['no UTF-8', `abc.${btoa('"\xff"')}`],
+    ['an object', `abc.${btoa('{"$ne":null}')}`],
+    ['a list', `abc.${btoa('["1"]')}`],
+    ['null', `abc.${btoa('null')}`],
+  ])('names nobody with %s', (_case, token) => {
+    expect(userIdIn(token)).toBeUndefined()
+  })
+})
+
+describe('the user behind the session', () => {
+  interface Profile {
+    id: string
+    email: string
+  }
+
+  const loadProfile = vi.fn(async (id: string | number): Promise<Profile | null> => {
+    const user = await db.findUserById(id)
+    return user && { id: String(user.id), email: user.email }
+  })
+
+  beforeEach(() => {
+    loadProfile.mockClear()
+  })
+
+  async function signIn(email = 'alice@example.com'): Promise<string> {
+    return (await auth.createSession((await db.findUserByEmail(email))!)).token
+  }
+
+  /** The token with another user's id in it, as somebody who holds a session could write it. */
+  function naming(userId: string, token: string): string {
+    return `${token.split('.')[0]}.${sessionToken(userId).split('.')[1]}`
+  }
+
+  it('comes with the session, as loadUser answers it', async () => {
+    const withUser = createAuth({}, { db, loadUser: loadProfile })
+    const { session, user } = await withUser.touchSession(await signIn())
+
+    expect(session?.userId).toBe('1')
+    const typed: Profile | null = user // the type is what loadUser answers
+    expect(typed).toEqual({ id: '1', email: 'alice@example.com' })
+    expect(loadProfile).toHaveBeenCalledExactlyOnceWith('1')
+    expect(withUser.loadsUser).toBe(true)
+  })
+
+  it('is null without a loadUser', async () => {
+    expect(await auth.touchSession(await signIn())).toMatchObject({ user: null })
+    expect(auth.loadsUser).toBe(false)
+  })
+
+  it('is read at the same time as the session', async () => {
+    const token = await signIn()
+    let findSession = () => {}
+    const slow: AuthDbAdapter = {
+      ...db,
+      findSession: (hash) =>
+        new Promise((resolve) => {
+          findSession = () => resolve(db.findSession(hash))
+        }),
+    }
+    const touched = createAuth({}, { db: slow, loadUser: loadProfile }).touchSession(token)
+
+    // The store has not answered the session yet, and the user is already being read.
+    await vi.waitFor(() => expect(loadProfile).toHaveBeenCalledExactlyOnceWith('1'))
+    findSession()
+    expect((await touched).user?.email).toBe('alice@example.com')
+    expect(loadProfile).toHaveBeenCalledTimes(1)
+  })
+
+  it('a token with the id of another user belongs to no session', async () => {
+    const withUser = createAuth({}, { db, loadUser: loadProfile })
+    const token = await signIn()
+
+    expect(await withUser.touchSession(naming('2', token))).toEqual({
+      session: null,
+      user: null,
+      extended: false,
+    })
+    expect((await withUser.touchSession(token)).user?.id).toBe('1')
+  })
+
+  it("is read by the session's id when the token names none or another", async () => {
+    const withUser = createAuth({}, { db, loadUser: loadProfile })
+    const base = { expiresAt: new Date(Date.now() + 60_000), createdAt: new Date() }
+    const elsewhere = naming('2', randomToken())
+    await db.createSession({ ...base, userId: '1', token: await hashToken('no-id') })
+    await db.createSession({ ...base, userId: '1', token: await hashToken(elsewhere) })
+
+    expect((await withUser.touchSession('no-id')).user?.id).toBe('1')
+    expect((await withUser.touchSession(elsewhere)).user?.id).toBe('1')
+  })
+
+  it.each([null, undefined])('ends the session when there is no such user: %s', async (gone) => {
+    const token = await signIn()
+    const deleted = createAuth(
+      { sessionTtl: 7 * 24 * 3600, sessionExtendAfter: 0 },
+      { db, loadUser: async () => gone },
+    )
+
+    expect(await deleted.touchSession(token)).toEqual({
+      session: null,
+      user: null,
+      extended: false,
+    })
+    expect(await db.findSession(await hashToken(token))).toBeNull()
+  })
+
+  it('a loadUser that fails fails the request of a valid session, and ends nothing', async () => {
+    const token = await signIn()
+    const failing = createAuth(
+      {},
+      {
+        db,
+        loadUser: async () => {
+          throw new Error('store down')
+        },
+      },
+    )
+
+    await expect(failing.touchSession(token)).rejects.toThrow('store down')
+    expect(await auth.validateSession(token)).not.toBeNull()
+  })
+
+  it.each([
+    ['rejects', () => Promise.reject(new Error('no such id'))],
+    [
+      'throws',
+      () => {
+        throw new Error('no such id')
+      },
+    ],
+  ])('a loadUser that %s is not heard for a token without a session', async (_how, loadUser) => {
+    const unhandled = vi.fn()
+    process.on('unhandledRejection', unhandled)
+    try {
+      const strict = createAuth({}, { db, loadUser })
+      expect((await strict.touchSession(sessionToken('nobody'))).session).toBeNull()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(unhandled).not.toHaveBeenCalled()
+    } finally {
+      process.off('unhandledRejection', unhandled)
+    }
+  })
+
+  it('an expired session answers no user', async () => {
+    const expired = createAuth({ sessionTtl: -1 }, { db, loadUser: loadProfile })
+    const { token } = await expired.createSession((await db.findUserByEmail('alice@example.com'))!)
+    expect(await expired.touchSession(token)).toEqual({
+      session: null,
+      user: null,
+      extended: false,
+    })
+  })
+
+  it('comes with an extended session as well', async () => {
+    const sliding = createAuth(
+      { sessionTtl: 3600, sessionExtendAfter: 0 },
+      { db, loadUser: loadProfile },
+    )
+    const { extended, user } = await sliding.touchSession(
+      (await sliding.createSession((await db.findUserByEmail('bob@example.com'))!)).token,
+    )
+    expect(extended).toBe(true)
+    expect(user?.email).toBe('bob@example.com')
+  })
+
+  it('validateSession does not read it', async () => {
+    const withUser = createAuth({}, { db, loadUser: loadProfile })
+    expect(await withUser.validateSession(await signIn())).not.toBeNull()
+    expect(loadProfile).not.toHaveBeenCalled()
   })
 })
 

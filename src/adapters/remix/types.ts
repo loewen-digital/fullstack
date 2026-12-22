@@ -39,12 +39,18 @@ export type ActionFunction<T = unknown> = (args: ActionFunctionArgs) => T | Prom
  * The enriched args object passed into fullstack-wrapped loaders/actions.
  * Extends RemixFunctionArgs with session, auth, and CSRF data.
  */
-export interface FullstackRemixArgs extends RemixFunctionArgs {
+export interface FullstackRemixArgs<User = unknown> extends RemixFunctionArgs {
   /** The session handle, if session module is configured. */
   session?: SessionHandle
 
   /** The authenticated session, if auth module is configured and token is valid. */
   authSession?: AuthSession | null
+
+  /**
+   * The user behind `authSession`, as `loadUser` of `createAuth` answered it; `null` when nobody
+   * is signed in. Not set without a `loadUser`.
+   */
+  user?: User | null
 
   /** Whether CSRF verification passed for mutating requests. */
   csrfVerified?: boolean
@@ -62,7 +68,11 @@ export interface FullstackRemixArgs extends RemixFunctionArgs {
 }
 
 /** A fullstack-enhanced loader function */
-export type FullstackLoaderFunction<T = unknown> = (args: FullstackRemixArgs) => T | Promise<T>
+export type FullstackLoaderFunction<T = unknown, User = unknown> = (
+  args: FullstackRemixArgs<User>,
+) => T | Promise<T>
 
 /** A fullstack-enhanced action function */
-export type FullstackActionFunction<T = unknown> = (args: FullstackRemixArgs) => T | Promise<T>
+export type FullstackActionFunction<T = unknown, User = unknown> = (
+  args: FullstackRemixArgs<User>,
+) => T | Promise<T>

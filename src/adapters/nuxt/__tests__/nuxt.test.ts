@@ -317,6 +317,29 @@ describe('auth integration', () => {
   })
 })
 
+describe('the user of an auth with loadUser', () => {
+  const user = { id: 'u1', name: 'Olga' }
+  const session = { id: 's1', userId: 'u1', token: 'good' } as AuthSession
+  const auth = {
+    loadsUser: true,
+    validateSession: async () => null,
+    touchSession: async (token: string) =>
+      token === 'good'
+        ? { session, user, extended: false }
+        : { session: null, user: null, extended: false },
+  }
+
+  it.each([
+    ['good', session, user],
+    ['stale', null, null],
+    [undefined, null, null],
+  ])('is on the context next to the session: cookie %s', async (cookie, authSession, expected) => {
+    const event = makeEvent({ headers: cookie ? { cookie: `fs_token=${cookie}` } : {} })
+    await createNuxtMiddleware({ auth })(event)
+    expect(event.context).toMatchObject({ authSession, user: expected })
+  })
+})
+
 // ── Secure cookies (#19) ───────────────────────────────────────────────────────
 
 describe('Secure on the cookies the adapter writes', () => {

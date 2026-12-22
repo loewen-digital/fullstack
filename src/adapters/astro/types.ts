@@ -33,6 +33,7 @@ export interface AstroLocals {
   /** Populated by fullstack middleware */
   session?: SessionHandle
   authSession?: AuthSession | null
+  user?: unknown
   csrfVerified?: boolean
 }
 
@@ -68,7 +69,7 @@ export type AstroMiddleware = (
 
 // ── Fullstack context extension ────────────────────────────────────────────────
 
-export interface FullstackAstroLocals {
+export interface FullstackAstroLocals<User = unknown> {
   /**
    * The session handle for the current request.
    * Available when session module is configured.
@@ -79,6 +80,12 @@ export interface FullstackAstroLocals {
    * The authenticated session.
    */
   authSession?: AuthSession | null
+
+  /**
+   * The user behind `authSession`, as `loadUser` of `createAuth` answered it; `null` when nobody
+   * is signed in. Not set without a `loadUser`.
+   */
+  user?: User | null
 
   /**
    * Whether CSRF verification passed for mutating requests.
