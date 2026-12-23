@@ -54,14 +54,26 @@ jobs:
           t=$(printf '%s' "$T" | tr -d '[:space:]')
           echo "::add-mask::$t"
           echo "token=$t" >> "$GITHUB_OUTPUT"
+      # The alias `opus` is the newest Opus that this Claude Code knows, and the version the action
+      # brings along can be weeks old. So every run installs the latest one and hands it over below.
+      - name: Install latest Claude Code
+        run: |
+          set -o pipefail
+          for i in 1 2 3; do
+            curl -fsSL https://claude.ai/install.sh | bash -s -- latest && break
+            if [ "$i" = 3 ]; then exit 1; fi
+            sleep 5
+          done
+          "$HOME/.local/bin/claude" --version
       - uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ steps.tok.outputs.token }}
+          path_to_claude_code_executable: /home/runner/.local/bin/claude
           allowed_bots: "chatgpt-codex-connector[bot],chatgpt-codex-connector,claude[bot],claude"
           additional_permissions: |
             actions: read
           claude_args: |
-            --model claude-opus-5
+            --model opus
             --max-turns 250
             --allowedTools "Bash(npm:*),Bash(npx:*),Bash(gh:*),Bash(git:*),Read,Write,Edit,Glob,Grep,WebFetch"
           prompt: >-
